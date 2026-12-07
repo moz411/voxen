@@ -17,10 +17,13 @@ public final class VoxenActivity extends NativeActivity {
     private static final String HEADSET_CAMERA = "horizonos.permission.HEADSET_CAMERA";
     @Override protected void onResume() {
         super.onResume();
-        if (!getIntent().getBooleanExtra("voxenVision", false)) return;
+        if (!visionEnabled()) return;
         if (checkSelfPermission(HEADSET_CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED || checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{HEADSET_CAMERA, android.Manifest.permission.CAMERA}, 4202);
         } else startVision();
+    }
+    private boolean visionEnabled() {
+        return BuildConfig.VOXEN_WITH_VISION && getIntent().getBooleanExtra("voxenVision", true);
     }
     private void startVision() {
         if (vision == null) vision = new VisionCamera(this);
@@ -28,7 +31,7 @@ public final class VoxenActivity extends NativeActivity {
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
-        if (code == 4202 && (checkSelfPermission(HEADSET_CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED || checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)) startVision();
+        if (code == 4202 && visionEnabled() && (checkSelfPermission(HEADSET_CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED || checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)) startVision();
     }
     @Override protected void onPause() {
         if (vision != null) vision.stop();
