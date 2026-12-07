@@ -94,3 +94,18 @@ The ANIMATIONS menu now contains NONE, BREATHE, ROTATE, PINCH H, PINCH V and SPL
 ### MATRIX RAIN panoramic background
 
 Sixth background preset: green falling pseudo-glyph columns with varied speeds, lit heads and fading tails. Generated entirely from simple procedural strokes in a single fragment pass. No font atlas, texture fetches, particles, geometry duplication, or per-pixel iteration. This is stylized pseudo-writing, not readable Unicode text. OFF on launch, governed by the same opacity control. Android compilation and Quest GPU timing remain to be tested.
+
+## Painting recognition (Quest)
+
+The native Android build includes OpenCV recognition by default. Configure
+`openCvDir` in your local Gradle properties to the Android OpenCV SDK's
+`sdk/native/jni` directory (or pass `-PopenCvDir=/path/to/OpenCV-android-sdk/sdk/native/jni`).
+OpenCV must be built for `arm64-v8a`. Building without recognition remains
+available with `-PvoxenVision=false`; StereoKit defaults to recognition disabled.
+
+On launch, Voxen requests camera access and starts recognition automatically
+once permission is granted. Put reference images in
+`/sdcard/Android/data/org.voxen.xr/files/References/`. A stable match of
+`guitar_player.jpg` (or `.png` / `.jpeg`) opens the saved scene named `Scene 2`
+from the gallery. Recognition pauses while editing or viewing an immersive scene.
+To disable capture for a launch: `adb shell am start -n org.voxen.xr/.VoxenActivity --ez voxenVision false`.
