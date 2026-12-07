@@ -2,7 +2,7 @@ val voxenStereoKit = providers.gradleProperty("voxenStereoKit").orNull?.toBoolea
 
 plugins { id("com.android.application") }
 
-val voxenVision = providers.gradleProperty("voxenVision").orNull?.toBoolean() ?: false
+val voxenVision = providers.gradleProperty("voxenVision").orNull?.toBoolean() ?: !voxenStereoKit
 val openCvDir = providers.gradleProperty("openCvDir").orNull
 
 android {
@@ -15,6 +15,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("boolean", "VOXEN_WITH_VISION", voxenVision.toString())
 
         externalNativeBuild {
             cmake {
@@ -34,6 +35,7 @@ android {
 
     buildFeatures {
         prefab = true
+        buildConfig = true
     }
 
     externalNativeBuild {
