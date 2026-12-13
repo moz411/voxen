@@ -286,7 +286,11 @@ private:
     bool glbStickLatched_=false;
     bool galleryDeletePending_=false;
     std::optional<voxen::gallery::InstanceId> galleryDeleteTarget_;
+    std::vector<voxen::scene::gltf::Node> effectSceneNodes_;
+    float effectClipDuration_=0;
     struct GlbGpuPrimitive {
+        size_t nodeIndex=0;
+        voxen::scene::gltf::ParticleEffect effect;
         voxen::scene::gltf::MaterialShader shader;
         VkBuffer vertexBuffer=VK_NULL_HANDLE;
         VkDeviceMemory vertexMemory=VK_NULL_HANDLE;

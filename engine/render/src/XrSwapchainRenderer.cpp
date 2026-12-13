@@ -27,6 +27,7 @@
 #endif
 #ifdef VOXEN_WITH_GLB_IMPORT
 #include <voxen/scene/GlbMeshDecoder.hpp>
+#include <voxen/render/GlbParticleEffect.hpp>
 #endif
 #ifdef VOXEN_WITH_IMGUI
 #include <imgui.h>
@@ -2907,11 +2908,54 @@ void XrSwapchainRenderer::renderImage(EyeSwapchain& eye, uint32_t imageIndex, co
         original=original && imguiCarousel_.glbMaterialMode==0;
 #endif
 
+        const float elapsed=std::chrono::duration<float>(std::chrono::steady_clock::now()-materialStart_).count();
+        const float clipTime=effectClipDuration_>0?std::fmod(elapsed,effectClipDuration_):elapsed;
+        std::vector<Mat4> poses;
+        if(effectClipDuration_>0) {
+            poses.reserve(effectSceneNodes_.size());
+            for(const auto& node:effectSceneNodes_) {
+                const auto values=animatedLocal(node,clipTime);
+                Mat4 local{};
+                std::copy(values.begin(),values.end(),local.m);
+                poses.push_back(node.parent<0?local:multiply(poses[node.parent],local));
+            }
+        }
         for(const auto& part:glbPrimitives_) {
             if(part.indexCount==0)continue;
             Mat4 node{};
             std::copy(part.worldMatrix.begin(),part.worldMatrix.end(),node.m);
             const auto root=modelMatrix(glbPlacement_[0],glbPlacement_[1],glbScale_,glbPlacement_[2]);
+            if(!poses.empty())node=poses[part.nodeIndex];
+            if(part.effect.kind!=GltfEffect::None) {
+                const bool smoke=part.effect.kind==GltfEffect::Smoke;
+                const auto pipeline=smoke?openbrushSmokePipeline_:openbrushSnowPipeline_;
+                const auto atlas=part.textureIndex>=0?glbTextures_[part.textureIndex].descriptor:openbrushSmokeTexture_.descriptor;
+                if(!pipeline || (smoke && !atlas)) continue;
+                const Mat4 model=multiply(root,node), mvp=multiply(projView,model);
+                const auto mv=multiply(viewMatrix(xrView.pose),model);
+                // Invert the linear model-view transform to face each eye,
+                // retaining the emitter's local X/Y scale for billboard size.
+                const float* m=mv.m;
+                const std::array<float,3> right{m[5]*m[10]-m[9]*m[6],m[9]*m[2]-m[1]*m[10],m[1]*m[6]-m[5]*m[2]};
+                const std::array<float,3> up{m[8]*m[6]-m[4]*m[10],m[0]*m[10]-m[8]*m[2],m[4]*m[2]-m[0]*m[6]};
+                const float det=m[0]*right[0]+m[4]*right[1]+m[8]*right[2];
+                if(std::abs(det)<1e-20f) continue;
+                openbrush::SmokeCameraPush push{};
+                std::copy_n(mvp.m,16,push.viewProjection.begin());
+                const float sx=std::hypot(m[0],m[1],m[2])/det,sy=std::hypot(m[4],m[5],m[6])/det;
+                for(int k=0;k<3;++k){push.right[k]=right[k]*sx;push.up[k]=up[k]*sy;}
+                const float time=part.effect.loopSeconds>0?std::fmod(elapsed,part.effect.loopSeconds):clipTime;
+                push.settings[0]=time*part.effect.speed;
+                vkCmdBindPipeline(commandBuffer_,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
+                if(smoke) vkCmdBindDescriptorSets(commandBuffer_,VK_PIPELINE_BIND_POINT_GRAPHICS,openbrushSmokePipelineLayout_,
+                                                  0,1,&atlas,0,nullptr);
+                vkCmdPushConstants(commandBuffer_,openbrushSmokePipelineLayout_,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(push),&push);
+                const VkDeviceSize offset=0;
+                vkCmdBindVertexBuffers(commandBuffer_,0,1,&part.vertexBuffer,&offset);
+                vkCmdBindIndexBuffer(commandBuffer_,part.indexBuffer,0,VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexed(commandBuffer_,part.indexCount,1,0,0,0);
+                continue;
+            }
             const bool textured=original && glbTexturedPipeline_!=VK_NULL_HANDLE &&
                 part.textureIndex>=0 && static_cast<size_t>(part.textureIndex)<glbTextures_.size() &&
                 glbTextures_[part.textureIndex].descriptor!=VK_NULL_HANDLE;
