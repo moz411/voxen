@@ -36,3 +36,10 @@ No Android/Quest build or hardware validation has been performed by the assistan
 **NOT supported:** external resources; image data URIs; KTX2/BasisU; UV1 or `KHR_texture_transform`; metallic/roughness, normals, emissive textures; texture-specific glTF sampler settings; alpha blend/mask and double-sided materials; mipmaps; full metallic-roughness BRDF; multiple independently saved GLB instances.
 
 **Validation status:** code committed, but Android/Quest 3 build, embedded image rendering and GPU validation have not been tested. Test with `sun.glb` and `portal.glb` using the instructions above. Do not merge this experimental branch until hardware validation.
+
+In ORIGINAL mode, the GLB importer recognizes the optional version 1
+`VOXEN_procedural_material` material extension exported by ShaderLab.
+Voxen compiles each distinct GLSL source to SPIR-V once per loaded GLB.
+Each primitive keeps its own linear colors, scale, speed, duration and
+phase offset. The animation clock starts when the asset is loaded.
+An unsupported extension or fragment program uses the standard glTF material.

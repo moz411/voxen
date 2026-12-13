@@ -1695,7 +1695,7 @@ void XrSwapchainRenderer::createPipeline() {
 
     VkPushConstantRange push{};
     push.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    push.size = sizeof(VolumePushConstants);
+    push.size = 128; // MVP and four vec4s for embedded procedural materials.
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &push;
     checkVk(vkCreatePipelineLayout(device_, &pli, nullptr, &pipelineLayout_), "vkCreatePipelineLayout");
@@ -1785,9 +1785,9 @@ void XrSwapchainRenderer::createPipeline() {
                 "openbrush Smoke pipeline layout");
     }
     // Shared render pass and push constants.
-    auto buildPipeline = [&](const std::uint8_t* vb, std::size_t vsz,
+    auto buildPipeline = [this](const std::uint8_t* vb, std::size_t vsz,
                              const std::uint8_t* fb, std::size_t fsz,
-                             VkPipeline& out) {
+                             VkPipeline& out,bool procedural=false) {
         VkShaderModule vs = makeShader(device_, vb, vsz);
         VkShaderModule fs = makeShader(device_, fb, fsz);
         VkPipelineShaderStageCreateInfo stages[2]{};
@@ -1830,7 +1830,10 @@ void XrSwapchainRenderer::createPipeline() {
             {2,0,VK_FORMAT_R32G32_SFLOAT,24}};
         if(&out==&glbPipeline_ || &out==&glbOriginalPipeline_ ||
            &out==&glbTexturedPipeline_)binding.stride=32;
-        if(&out==&glbTexturedPipeline_) {
+        if(procedural || &out==&glbTexturedPipeline_) {
+            vi.vertexBindingDescriptionCount=1;
+            binding.stride=32;
+            vi.pVertexBindingDescriptions=&binding;
             vi.vertexAttributeDescriptionCount=3;
             vi.pVertexAttributeDescriptions=texAttrs;
         }
@@ -1961,6 +1964,11 @@ void XrSwapchainRenderer::createPipeline() {
             blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             blend.alphaBlendOp=VK_BLEND_OP_ADD;
         }
+        if(procedural) {
+            blend.blendEnable=VK_TRUE;
+            blend.srcColorBlendFactor=VK_BLEND_FACTOR_SRC_ALPHA; blend.dstColorBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            blend.srcAlphaBlendFactor=VK_BLEND_FACTOR_ONE; blend.dstAlphaBlendFactor=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        }
         if(solidVoxen || &out==&openbrushChaosCityPipeline_) blend.blendEnable=VK_FALSE;
         if(&out==&meshDepthPipeline_) {
             blend.colorWriteMask=0;
@@ -1991,10 +1999,19 @@ void XrSwapchainRenderer::createPipeline() {
         if(&out==&galleryCylinderPicturePipeline_ || &out==&surfacePicturePipeline_)
             pi.layout=galleryPicturePipelineLayout_;
         pi.renderPass=renderPass_;
-        checkVk(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &out), "vkCreateGraphicsPipelines");
+        const auto result=vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &out);
         vkDestroyShaderModule(device_, fs, nullptr);
         vkDestroyShaderModule(device_, vs, nullptr);
+        checkVk(result,"vkCreateGraphicsPipelines");
     };
+#ifdef VOXEN_WITH_GLB_IMPORT
+    buildMaterialPipeline_=[buildPipeline](const std::vector<uint32_t>& words) {
+        VkPipeline pipeline=VK_NULL_HANDLE;
+        buildPipeline(glbTexturedVert,glbTexturedVertSize,reinterpret_cast<const uint8_t*>(words.data()),
+                      words.size()*sizeof(uint32_t),pipeline,true);
+        return pipeline;
+    };
+#endif
     buildPipeline(openbrushMeshVert,openbrushMeshVertSize,openbrushMeshFrag,openbrushMeshFragSize,openbrushMeshPipeline_);
     buildPipeline(openbrushSmokeVert,openbrushSmokeVertSize,openbrushSmokeFrag,openbrushSmokeFragSize,openbrushSmokePipeline_);
     buildPipeline(openbrushFireVert,openbrushFireVertSize,openbrushFireFrag,openbrushFireFragSize,openbrushFirePipeline_);
@@ -2898,16 +2915,25 @@ void XrSwapchainRenderer::renderImage(EyeSwapchain& eye, uint32_t imageIndex, co
             const bool textured=original && glbTexturedPipeline_!=VK_NULL_HANDLE &&
                 part.textureIndex>=0 && static_cast<size_t>(part.textureIndex)<glbTextures_.size() &&
                 glbTextures_[part.textureIndex].descriptor!=VK_NULL_HANDLE;
-            const auto active=original?(textured?glbTexturedPipeline_:glbOriginalPipeline_):glbPipeline_;
-            const auto layout=textured?glbTexturePipelineLayout_:pipelineLayout_;
+            const auto& shader=part.shader;
+            const auto procedural=original && shader.program>=0 ? materialPipelines_.at(shader.program) : VK_NULL_HANDLE;
+            const auto active=procedural ? procedural : original?(textured?glbTexturedPipeline_:glbOriginalPipeline_):glbPipeline_;
+            const auto layout=textured && !procedural?glbTexturePipelineLayout_:pipelineLayout_;
             vkCmdBindPipeline(commandBuffer_,VK_PIPELINE_BIND_POINT_GRAPHICS,active);
-            if(textured) {
+            if(textured && !procedural) {
                 const auto set=glbTextures_[part.textureIndex].descriptor;
                 vkCmdBindDescriptorSets(commandBuffer_,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&set,0,nullptr);
             }
             ProceduralPushConstants pc{multiply(projView,multiply(root,node)),{0.f,0.f,0.52f,1.f}};
             if(original)std::copy(part.baseColor.begin(),part.baseColor.end(),pc.parameters);
-            vkCmdPushConstants(commandBuffer_,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(pc),&pc);
+            if (procedural) {
+                const float elapsed=std::chrono::duration<float>(std::chrono::steady_clock::now()-materialStart_).count();
+                const float time=shader.speed ? std::fmod(elapsed*shader.speed+shader.offset,shader.duration) : 0.f;
+                struct MaterialPush { Mat4 mvp; std::array<float,4> clock,primary,secondary,tint; };
+                static_assert(sizeof(MaterialPush)==128);
+                const MaterialPush constants{pc.mvp,{time,time/shader.duration,shader.scale,0},shader.primary,shader.secondary,shader.tint};
+                vkCmdPushConstants(commandBuffer_,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(constants),&constants);
+            } else vkCmdPushConstants(commandBuffer_,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(pc),&pc);
             const VkDeviceSize off=0;
             vkCmdBindVertexBuffers(commandBuffer_,0,1,&part.vertexBuffer,&off);
             vkCmdBindIndexBuffer(commandBuffer_,part.indexBuffer,0,VK_INDEX_TYPE_UINT32);

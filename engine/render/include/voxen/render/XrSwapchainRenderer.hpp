@@ -28,6 +28,7 @@
 #include <memory>
 #include <filesystem>
 #include <future>
+#include <functional>
 #include <optional>
 #include <voxen/render/PanoramaImage.hpp>
 #ifdef VOXEN_WITH_IMGUI
@@ -233,6 +234,9 @@ private:
     VkPipeline voxenMandelbulbPipeline_ = VK_NULL_HANDLE;
     VkPipeline voxenMandelbulbLitPipeline_ = VK_NULL_HANDLE;
 #ifdef VOXEN_WITH_GLB_IMPORT
+    std::function<VkPipeline(const std::vector<uint32_t>&)> buildMaterialPipeline_;
+    std::vector<VkPipeline> materialPipelines_;
+    std::chrono::steady_clock::time_point materialStart_;
     VkPipeline glbPipeline_ = VK_NULL_HANDLE;
     VkPipeline glbOriginalPipeline_ = VK_NULL_HANDLE;
     VkPipeline glbTexturedPipeline_ = VK_NULL_HANDLE;
@@ -283,6 +287,7 @@ private:
     bool galleryDeletePending_=false;
     std::optional<voxen::gallery::InstanceId> galleryDeleteTarget_;
     struct GlbGpuPrimitive {
+        voxen::scene::gltf::MaterialShader shader;
         VkBuffer vertexBuffer=VK_NULL_HANDLE;
         VkDeviceMemory vertexMemory=VK_NULL_HANDLE;
         VkBuffer indexBuffer=VK_NULL_HANDLE;

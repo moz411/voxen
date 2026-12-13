@@ -36,7 +36,15 @@ struct EmbeddedImage {
     std::vector<std::uint8_t> rgba;
     int width=0, height=0;
 };
+struct MaterialShader {
+    int program=-1;
+    float speed=0, duration=1, offset=0, scale=1;
+    std::array<float,4> primary{}, secondary{}, tint{};
+};
+std::vector<std::uint32_t> compileMaterial(const std::string& source);
 struct MeshAsset {
+    std::vector<MaterialShader> materials;
+    std::vector<std::vector<std::uint32_t>> programs;
     std::vector<Primitive> primitives;
     std::vector<Node> nodes;
     std::vector<EmbeddedImage> images;
