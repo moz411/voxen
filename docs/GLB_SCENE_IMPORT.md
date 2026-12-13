@@ -106,3 +106,12 @@ adb push portal.glb /sdcard/Android/data/org.voxen.xr/files/assets/portal.glb
 ```
 
 Open the GLB page and press RESCAN ASSETS. This UI/runtime is untested on Quest.
+
+### ShaderLab particle effects
+
+Nodes carrying `VOXEN_particle_effect` version 1 render using the native
+Snow or Smoke brush pipelines. The emitter seed, density, size, sRGB color
+and speed come from the GLB. Smoke uses the embedded image referenced by the
+extension. In scenes with emitters, the renderer plays the first glTF clip's
+linear and step TRS channels through the node hierarchy so an attached
+effect moves with its object.

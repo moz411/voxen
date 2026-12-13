@@ -24,7 +24,25 @@ struct Primitive {
     int baseColorTexture=-1;
     // Material textures intentionally not uploaded at this stage.
 };
+struct ParticleEffect {
+    enum Kind { None, Snow, Smoke } kind=None;
+    uint32_t seed=0, density=0;
+    int image=-1;
+    float speed=1, size=.1f, loopSeconds=0;
+    std::array<float,3> color{};
+};
+struct MotionTrack {
+    enum Path { Translation, Rotation, Scale } path;
+    bool step=false;
+    std::vector<float> times;
+    std::vector<std::array<float,4>> values;
+};
 struct Node {
+    ParticleEffect effect;
+    std::array<float,16> localMatrix{};
+    std::array<float,3> translation{}, scale{1,1,1};
+    std::array<float,4> rotation{0,0,0,1};
+    std::vector<MotionTrack> tracks;
     std::string name;
     int parent=-1;
     std::array<float,16> worldMatrix{};

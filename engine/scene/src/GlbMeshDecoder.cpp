@@ -29,6 +29,70 @@ int indexOf(const T* item, const T* base, std::size_t count) {
     for(std::size_t i=0;i<count;++i) if(base+i==item) return static_cast<int>(i);
     return -1;
 }
+ParticleEffect readEffect(const cgltf_node& node) {
+    for (size_t i=0;i<node.extensions_count;++i) {
+        const auto& ext=node.extensions[i];
+        if (!ext.data || std::string_view(ext.name)!="VOXEN_particle_effect") continue;
+        try {
+            const auto j=nlohmann::json::parse(ext.data);
+            if (j.at("version")!=1) continue;
+            ParticleEffect e;
+            const std::string type=j.at("type"), color=j.at("color");
+            if (type!="snow" && type!="smoke") continue;
+            if (color.size()!=7 || color[0]!='#' || color.find_first_not_of("0123456789abcdefABCDEF",1)!=std::string::npos) continue;
+            const auto seed=j.at("seed"), count=j.at("density");
+            if (!seed.is_number_unsigned() || seed.get<uint64_t>()>UINT32_MAX ||
+                !count.is_number_unsigned() || count.get<uint64_t>()<1 || count.get<uint64_t>()>512) continue;
+            e.kind=type=="snow"?ParticleEffect::Snow:ParticleEffect::Smoke;
+            e.seed=seed.get<uint32_t>(); e.density=count.get<uint32_t>();
+            e.image=j.value("image",-1);
+            e.loopSeconds=j.value("loopSeconds",0.f);
+            if (!(e.loopSeconds>=0 && e.loopSeconds<=600)) continue;
+            e.size=j.at("size"); e.speed=j.at("speed");
+            if (!(e.size>=.005f && e.size<=2 && e.speed>=0 && e.speed<=5)) continue;
+            for (size_t k=0;k<3;++k) {
+                float c=std::stoi(color.substr(1+k*2,2),nullptr,16)/255.f;
+                e.color[k]=c<=.04045f ? c/12.92f : std::pow((c+.055f)/1.055f,2.4f);
+            }
+            return e;
+        } catch (const nlohmann::json::exception&) {}
+    }
+    return {};
+}
+
+// ShaderLab bakes a single clip with linear TRS channels. Keep this path
+// scoped to effect-bearing scenes so ordinary model previews stay static.
+void readEffectMotion(const cgltf_animation& animation,const std::unordered_map<const cgltf_node*,size_t>& ids,
+                      std::vector<Node>& nodes) {
+    size_t remaining=2000000;
+    for (size_t i=0;i<animation.channels_count;++i) {
+        const auto& channel=animation.channels[i];
+        const auto target=ids.find(channel.target_node);
+        if (target==ids.end() || !channel.sampler) continue;
+        const auto& sampler=*channel.sampler;
+        if (sampler.interpolation!=cgltf_interpolation_type_linear && sampler.interpolation!=cgltf_interpolation_type_step) continue;
+        MotionTrack track;
+        switch(channel.target_path) {
+            case cgltf_animation_path_type_translation: track.path=MotionTrack::Translation; break;
+            case cgltf_animation_path_type_scale: track.path=MotionTrack::Scale; break;
+            case cgltf_animation_path_type_rotation: track.path=MotionTrack::Rotation; break;
+            default: continue;
+        }
+        const size_t n=sampler.input->count, dimensions=track.path==MotionTrack::Rotation?4:3;
+        if (!n || n!=sampler.output->count || n>remaining) throw std::runtime_error("Invalid effect motion track");
+        remaining-=n;
+        track.step=sampler.interpolation==cgltf_interpolation_type_step;
+        track.times.resize(n); track.values.resize(n);
+        for (size_t k=0;k<n;++k) {
+            if (!cgltf_accessor_read_float(sampler.input,k,&track.times[k],1) ||
+                !cgltf_accessor_read_float(sampler.output,k,track.values[k].data(),dimensions) ||
+                !std::isfinite(track.times[k]) || (k && track.times[k]<=track.times[k-1]))
+                throw std::runtime_error("Invalid effect motion sample");
+        }
+        nodes[target->second].tracks.push_back(std::move(track));
+    }
+}
+
 void readShaders(const cgltf_data& data,MeshAsset& output) {
     std::unordered_map<std::string,int> programs;
     output.materials.resize(data.materials_count);
@@ -210,12 +274,22 @@ MeshAsset decodeMeshGlb(const std::vector<std::uint8_t>& bytes, const Limits& li
     std::vector<Entry> pending;
     for(cgltf_size i=scene->nodes_count;i>0;--i)
         pending.push_back({scene->nodes[i-1],-1});
+    std::unordered_map<const cgltf_node*,size_t> nodeIds;
+    size_t particles=0;
     while(!pending.empty()) {
         const auto item=pending.back(); pending.pop_back();
         if(output.nodes.size()>=limits.maxNodes)
             throw std::runtime_error("glTF: scene traversal budget exceeded");
         Node node;
+        nodeIds.emplace(item.node,output.nodes.size());
         node.parent=item.parent;
+        node.effect=readEffect(*item.node);
+        particles+=node.effect.density;
+        if (particles>limits.maxVertices/4) throw std::runtime_error("GLB particle budget exceeded");
+        cgltf_node_transform_local(item.node,node.localMatrix.data());
+        if (item.node->has_translation) std::copy_n(item.node->translation,3,node.translation.begin());
+        if (item.node->has_rotation) std::copy_n(item.node->rotation,4,node.rotation.begin());
+        if (item.node->has_scale) std::copy_n(item.node->scale,3,node.scale.begin());
         if(item.node->name) node.name=item.node->name;
         cgltf_node_transform_world(item.node,node.worldMatrix.data());
         if(item.node->mesh) node.primitives=loadMesh(item.node->mesh);
@@ -224,6 +298,7 @@ MeshAsset decodeMeshGlb(const std::vector<std::uint8_t>& bytes, const Limits& li
         for(cgltf_size i=item.node->children_count;i>0;--i)
             pending.push_back({item.node->children[i-1],idx});
     }
+    if (particles && data->animations_count) readEffectMotion(data->animations[0],nodeIds,output.nodes);
     return output;
 }
 MeshAsset loadMeshGlb(const std::filesystem::path& file,const Limits& limits) {

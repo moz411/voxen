@@ -1,6 +1,7 @@
 #include <voxen/render/XrSwapchainRenderer.hpp>
 #ifdef VOXEN_WITH_GLB_IMPORT
 #include <voxen/scene/GlbMeshDecoder.hpp>
+#include <voxen/render/GlbParticleEffect.hpp>
 #include <voxen/render/PanoramaImage.hpp>
 #include <stdexcept>
 #include <cstring>
@@ -226,6 +227,8 @@ void XrSwapchainRenderer::releaseGlbGpu() noexcept {
         if(p.indexMemory)vkFreeMemory(device_,p.indexMemory,nullptr);
     }
     glbPrimitives_.clear();
+    effectSceneNodes_.clear();
+    effectClipDuration_=0;
     for (auto pipeline:materialPipelines_) if (pipeline) vkDestroyPipeline(device_,pipeline,nullptr);
     materialPipelines_.clear();
     for(auto& tex:glbTextures_) {
@@ -291,7 +294,32 @@ bool XrSwapchainRenderer::loadDemoGlb(const std::filesystem::path& file,
             try { pipelines[i]=buildMaterialPipeline_(model.programs[i]); }
             catch (const std::exception&) { pipelines[i]=VK_NULL_HANDLE; }
         }
-        for(const auto& node:model.nodes) {
+        bool hasEffects=false;
+        for(size_t nodeIndex=0;nodeIndex<model.nodes.size();++nodeIndex) {
+            const auto& node=model.nodes[nodeIndex];
+            if(node.effect.kind!=GltfEffect::None) {
+                hasEffects=true;
+                const auto mesh=particleMesh(node.effect);
+                auto& part=incoming.emplace_back();
+                part.nodeIndex=nodeIndex;
+                part.effect=node.effect;
+                part.worldMatrix=node.worldMatrix;
+                upload(device_,physicalDevice_,mesh.vertices.data(),mesh.vertices.size()*sizeof(openbrush::MeshVertex),
+                       VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,part.vertexBuffer,part.vertexMemory);
+                upload(device_,physicalDevice_,mesh.indices.data(),mesh.indices.size()*sizeof(uint32_t),
+                       VK_BUFFER_USAGE_INDEX_BUFFER_BIT,part.indexBuffer,part.indexMemory);
+                part.indexCount=static_cast<uint32_t>(mesh.indices.size());
+                if(node.effect.image>=0 && size_t(node.effect.image)<incomingTextures.size() && incomingTextures[node.effect.image].descriptor)
+                    part.textureIndex=node.effect.image;
+                if(node.effect.kind==GltfEffect::Smoke && part.textureIndex<0 && !openbrushSmokeTexture_.descriptor) {
+#ifdef __ANDROID__
+                    const std::filesystem::path root="/sdcard/Android/data/org.voxen.xr/files";
+#else
+                    const std::filesystem::path root=".";
+#endif
+                    loadOpenBrushSmokeTexture(root/"tilts"/"Smoke-70d79cca-b159-4f35-990c-f02193947fe8-MainTex.png");
+                }
+            }
             for(auto primitiveId:node.primitives) {
                 const auto& primitive=model.primitives.at(primitiveId);
                 if(primitive.vertices.empty() || primitive.indices.empty())continue;
@@ -302,6 +330,7 @@ bool XrSwapchainRenderer::loadDemoGlb(const std::filesystem::path& file,
                                         {v.normal[0],v.normal[1],v.normal[2]},
                                         {v.uv[0],v.uv[1]}});
                 GlbGpuPrimitive gpu{};
+                gpu.nodeIndex=nodeIndex;
                 gpu.worldMatrix=node.worldMatrix;
                 gpu.baseColor=primitive.baseColor;
                 gpu.textureIndex=primitive.baseColorTexture;
@@ -321,9 +350,15 @@ bool XrSwapchainRenderer::loadDemoGlb(const std::filesystem::path& file,
         }
         // The current draw path is serialized on the same command buffer/queue.
         // Replacing resident geometry must wait until prior GPU use completes.
+        if(hasEffects) std::stable_partition(incoming.begin(),incoming.end(),[](const auto& part){return part.effect.kind==GltfEffect::None;});
         checked(vkDeviceWaitIdle(device_),"GLB vkDeviceWaitIdle");
         releaseGlbGpu();
         materialPipelines_=std::move(pipelines);
+        if(hasEffects) {
+            effectSceneNodes_=std::move(model.nodes);
+            for(const auto& node:effectSceneNodes_) for(const auto& track:node.tracks)
+                effectClipDuration_=std::max(effectClipDuration_,track.times.back());
+        }
         materialStart_=std::chrono::steady_clock::now();
         glbPrimitives_=std::move(incoming);
         glbTextures_=std::move(incomingTextures);
