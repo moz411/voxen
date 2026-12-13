@@ -226,6 +226,8 @@ void XrSwapchainRenderer::releaseGlbGpu() noexcept {
         if(p.indexMemory)vkFreeMemory(device_,p.indexMemory,nullptr);
     }
     glbPrimitives_.clear();
+    for (auto pipeline:materialPipelines_) if (pipeline) vkDestroyPipeline(device_,pipeline,nullptr);
+    materialPipelines_.clear();
     for(auto& tex:glbTextures_) {
         if(tex.sampler)vkDestroySampler(device_,tex.sampler,nullptr);
         if(tex.view)vkDestroyImageView(device_,tex.view,nullptr);
@@ -246,6 +248,7 @@ bool XrSwapchainRenderer::loadDemoGlb(const std::filesystem::path& file,
 #endif
         return false;
     }
+    std::vector<VkPipeline> pipelines;
     std::vector<GlbGpuPrimitive> incoming;
     std::vector<GlbTexture> incomingTextures;
     VkDescriptorPool incomingPool=VK_NULL_HANDLE;
@@ -283,6 +286,11 @@ bool XrSwapchainRenderer::loadDemoGlb(const std::filesystem::path& file,
                               tex.view,tex.sampler,tex.descriptor);
             }
         }
+        pipelines.resize(model.programs.size());
+        for (size_t i=0;i<pipelines.size();++i) {
+            try { pipelines[i]=buildMaterialPipeline_(model.programs[i]); }
+            catch (const std::exception&) { pipelines[i]=VK_NULL_HANDLE; }
+        }
         for(const auto& node:model.nodes) {
             for(auto primitiveId:node.primitives) {
                 const auto& primitive=model.primitives.at(primitiveId);
@@ -297,6 +305,7 @@ bool XrSwapchainRenderer::loadDemoGlb(const std::filesystem::path& file,
                 gpu.worldMatrix=node.worldMatrix;
                 gpu.baseColor=primitive.baseColor;
                 gpu.textureIndex=primitive.baseColorTexture;
+                if (primitive.materialIndex>=0) gpu.shader=model.materials.at(primitive.materialIndex);
                 incoming.push_back(gpu); // record immediately for exception-safe cleanup
                 auto& target=incoming.back();
                 upload(device_,physicalDevice_,vertices.data(),
@@ -314,6 +323,8 @@ bool XrSwapchainRenderer::loadDemoGlb(const std::filesystem::path& file,
         // Replacing resident geometry must wait until prior GPU use completes.
         checked(vkDeviceWaitIdle(device_),"GLB vkDeviceWaitIdle");
         releaseGlbGpu();
+        materialPipelines_=std::move(pipelines);
+        materialStart_=std::chrono::steady_clock::now();
         glbPrimitives_=std::move(incoming);
         glbTextures_=std::move(incomingTextures);
         glbTextureDescriptorPool_=incomingPool;
@@ -327,6 +338,7 @@ bool XrSwapchainRenderer::loadDemoGlb(const std::filesystem::path& file,
         __android_log_print(ANDROID_LOG_ERROR,"VoxenGLB",
             "GPU load exception for %s: %s",file.string().c_str(),e.what());
 #endif
+        for (auto pipeline:pipelines) if (pipeline) vkDestroyPipeline(device_,pipeline,nullptr);
         for(auto& tex:incomingTextures) {
             if(tex.sampler)vkDestroySampler(device_,tex.sampler,nullptr);
             if(tex.view)vkDestroyImageView(device_,tex.view,nullptr);

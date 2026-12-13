@@ -5,6 +5,8 @@
 #define STBI_NO_STDIO
 #include <stb_image.h>
 #include <algorithm>
+#include <cmath>
+#include <nlohmann/json.hpp>
 #include <climits>
 #include <limits>
 #include <memory>
@@ -27,6 +29,54 @@ int indexOf(const T* item, const T* base, std::size_t count) {
     for(std::size_t i=0;i<count;++i) if(base+i==item) return static_cast<int>(i);
     return -1;
 }
+void readShaders(const cgltf_data& data,MeshAsset& output) {
+    std::unordered_map<std::string,int> programs;
+    output.materials.resize(data.materials_count);
+    for (size_t i=0;i<data.materials_count;++i) {
+        const auto& material=data.materials[i];
+        for (size_t j=0;j<material.extensions_count;++j) {
+            const auto& ext=material.extensions[j];
+            if (!ext.data || std::string_view(ext.name)!="VOXEN_procedural_material") continue;
+            try {
+                const auto json=nlohmann::json::parse(ext.data);
+                if (json.at("version")!=1) continue;
+                const auto source=json.at("source").get<std::string>();
+                if (source.empty() || source.size()>262144) continue;
+                auto scalar=[&](const char* key,float min,float max) {
+                    const float v=json.at(key).get<float>();
+                    if (!std::isfinite(v) || v<min || v>max) throw std::invalid_argument(key);
+                    return v;
+                };
+                auto color=[&](const char* key) {
+                    auto rgb=json.at(key).get<std::array<float,3>>();
+                    for (float v:rgb) if (!std::isfinite(v) || v<0 || v>1) throw std::invalid_argument(key);
+                    return std::array<float,4>{rgb[0],rgb[1],rgb[2],1};
+                };
+                MaterialShader shader;
+                shader.duration=scalar("duration",.1f,600);
+                shader.speed=scalar("speed",0,3);
+                shader.offset=scalar("offset",0,shader.duration);
+                shader.scale=scalar("scale",.001f,100);
+                shader.primary=color("primary"); shader.secondary=color("secondary"); shader.tint=color("tint");
+                auto found=programs.find(source);
+                if (found==programs.end()) {
+                    auto words=compileMaterial(source);
+                    int id=-1;
+                    if (!words.empty()) {
+                        id=static_cast<int>(output.programs.size());
+                        output.programs.push_back(std::move(words));
+                    }
+                    found=programs.emplace(source,id).first;
+                }
+                shader.program=found->second;
+                output.materials[i]=shader;
+            } catch (const nlohmann::json::exception&) {
+                // Malformed optional extension: use the glTF base material.
+            } catch (const std::invalid_argument&) {}
+        }
+    }
+}
+
 }
 
 MeshAsset decodeMeshGlb(const std::vector<std::uint8_t>& bytes, const Limits& limits) {
@@ -47,6 +97,7 @@ MeshAsset decodeMeshGlb(const std::vector<std::uint8_t>& bytes, const Limits& li
 
     if(data->images_count>64)throw std::runtime_error("glTF: too many embedded images");
     MeshAsset output;
+    readShaders(*data,output);
     output.images.reserve(data->images_count);
     for(cgltf_size i=0;i<data->images_count;++i) {
         EmbeddedImage image;
